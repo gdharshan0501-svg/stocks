@@ -1,0 +1,425 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Kitchen Inventory Manager</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{--p:#7c3aed}
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui;background:#f3f4f6}
+header{background:var(--p);padding:10px}
+header input{width:100%;padding:12px;border-radius:999px;border:none}
+
+.layout{display:flex;height:calc(100vh - 64px)}
+aside{width:260px;background:#0f172a;color:#cbd5f5;padding:12px}
+.nav{padding:14px;border-radius:10px;cursor:pointer;margin-bottom:8px}
+.nav.active{background:rgba(255,255,255,.15)}
+
+main{flex:1;padding:12px;overflow:auto}
+.card{background:#fff;border-radius:12px;padding:12px}
+
+table{width:100%;border-collapse:collapse}
+th,td{padding:10px;border-bottom:1px solid #e5e7eb}
+th{background:#fafafa}
+.touch{color:#4f46e5;font-weight:600;cursor:pointer}
+
+input,select,button{padding:8px;border-radius:6px;border:1px solid #ddd}
+button{cursor:pointer}
+
+.panel{
+  position:fixed;right:-100%;top:0;
+  width:100%;max-width:760px;height:100%;
+  background:#fff;border-left:1px solid #ddd;
+  transition:.25s;overflow:auto;padding:12px;z-index:100
+}
+.panel.open{right:0}
+
+.row{
+  display:grid;
+  grid-template-columns:1fr 80px 80px 40px;
+  gap:6px;margin:6px 0
+}
+
+.existing{
+  background:#f9fafb;border:2px solid #e5e7eb;
+  border-radius:12px;padding:12px;margin:12px 0;
+  font-size:15px;line-height:1.6
+}
+
+#popup{
+  position:fixed;top:50%;left:50%;
+  transform:translate(-50%,-50%);
+  width:90%;max-width:650px;max-height:80vh;
+  overflow:auto;background:#fff;border-radius:12px;
+  padding:16px;box-shadow:0 20px 50px rgba(0,0,0,.3);
+  display:none;z-index:500
+}
+</style>
+</head>
+
+<body>
+
+<header>
+  <input id="searchInput" placeholder="Search inventory item">
+</header>
+
+<div class="layout">
+<aside>
+  <div class="nav active" onclick="setView('inventory',this)">📦 Inventory</div>
+  <div class="nav" onclick="setView('received',this)">📥 Received</div>
+  <div class="nav" onclick="setView('consumed',this)">📤 Consumed</div>
+  <div class="nav" onclick="setView('supplier',this)">🧾 Supplier</div>
+  <div class="nav" onclick="setView('supplierReceipts',this)">🧾 Supplier Based Receipts</div>
+  <div class="nav" onclick="setView('consumerBased',this)">📤 Consumer Based Consumption</div>
+  <div class="nav" onclick="setView('bill',this)">🧾 Bill / Payment</div>
+</aside>
+
+<main>
+  <section id="view" class="card"></section>
+</main>
+</div>
+
+<div id="panel" class="panel"></div>
+<div id="popup"></div>
+
+<script>
+/* ================= STATE ================= */
+let year=new Date().getFullYear();
+let activeMonth=new Date().getMonth();
+let inventory=JSON.parse(localStorage.getItem('inv'))||[];
+let bills=JSON.parse(localStorage.getItem('bills'))||[];
+let viewMode='inventory',idx,type,draft;
+
+inventory.forEach(i=>{
+  i.Opening??=0;
+  i.ReceivedLog??={};
+  i.ConsumedLog??={};
+});
+
+const saveInv=()=>localStorage.setItem('inv',JSON.stringify(inventory));
+const saveBills=()=>localStorage.setItem('bills',JSON.stringify(bills));
+const ask=()=>confirm('Did you want to delete?');
+const sum=l=>Object.values(l||{}).flat().reduce((a,b)=>a+(+b.qty||0),0);
+
+/* ================= NAV ================= */
+function setView(v,e){
+  viewMode=v;
+  document.querySelectorAll('.nav').forEach(n=>n.classList.remove('active'));
+  e.classList.add('active');
+  render();
+}
+searchInput.oninput=render;
+
+/* ================= INVENTORY ================= */
+function renderInventory(){
+  const q=searchInput.value.toLowerCase();
+  view.innerHTML=`
+  <table>
+    <tr><th>Item</th><th>Opening</th><th>Received</th><th>Consumed</th><th>Closing</th></tr>
+    ${inventory.filter(i=>!q||i.Description?.toLowerCase().includes(q)).map((i,x)=>`
+      <tr>
+        <td>${i.Description||''}</td>
+        <td>${i.Opening}</td>
+        <td class="touch" onclick="openPanel(${x},'Received')">${sum(i.ReceivedLog[year])}</td>
+        <td class="touch" onclick="openPanel(${x},'Consumed')">${sum(i.ConsumedLog[year])}</td>
+        <td>${i.Opening+sum(i.ReceivedLog[year])-sum(i.ConsumedLog[year])}</td>
+      </tr>`).join('')}
+  </table>`;
+}
+
+/* ================= RECEIVED / CONSUMED ================= */
+function renderReceived(){ renderLog('Received'); }
+function renderConsumed(){ renderLog('Consumed'); }
+
+function renderLog(t){
+  view.innerHTML=`
+  <table>
+    <tr><th>Item</th><th>Total</th></tr>
+    ${inventory.map((i,x)=>`
+      <tr>
+        <td>${i.Description||''}</td>
+        <td class="touch" onclick="openPanel(${x},'${t}')">${sum(i[t+'Log'][year])}</td>
+      </tr>`).join('')}
+  </table>`;
+}
+
+/* ================= PANEL ================= */
+function openPanel(i,t){
+  idx=i; type=t;
+  inventory[i][t+'Log'][year]??={};
+  draft=JSON.parse(JSON.stringify(inventory[i][t+'Log'][year]));
+  panel.classList.add('open');
+  drawPanel();
+}
+
+function drawPanel(){
+  panel.innerHTML=`
+    <h3>${type} — ${inventory[idx].Description}</h3>
+    <button onclick="savePanel()">Save</button>
+    <button onclick="panel.classList.remove('open')">Close</button>
+
+    <div class="existing" id="existingBox"></div>
+
+    <div>
+      ${Array.from({length:12},(_,m)=>`
+        <button onclick="activeMonth=${m};drawPanel()">
+          ${new Date(0,m).toLocaleString('en',{month:'short'})}
+        </button>`).join('')}
+    </div>
+
+    <div id="panelBody"></div>
+  `;
+  drawDays(); updateExisting();
+}
+
+function drawDays(){
+  panelBody.innerHTML='';
+  const days=new Date(year,activeMonth+1,0).getDate();
+  for(let d=1;d<=days;d++){
+    const dt=`${year}-${String(activeMonth+1).padStart(2,'0')}-${String(d).padStart(2,'0')}`;
+    draft[dt]??=[];
+    panelBody.innerHTML+=`
+    <div><b>${dt}</b>
+      ${draft[dt].map((r,i)=>`
+        <div class="row">
+          ${type==='Received'
+            ? `<input placeholder="Supplier" value="${r.supplier||''}" oninput="draft['${dt}'][${i}].supplier=this.value;updateExisting()">`
+            : `<input placeholder="Location" value="${r.location||''}" oninput="draft['${dt}'][${i}].location=this.value;updateExisting()">`}
+          <input type="number" value="${r.qty||''}" oninput="draft['${dt}'][${i}].qty=this.value;updateExisting()">
+          ${type==='Received'
+            ? `<input type="number" value="${r.price||''}" oninput="draft['${dt}'][${i}].price=this.value;updateExisting()">`
+            : ``}
+          <button onclick="if(ask()){draft['${dt}'].splice(${i},1);drawDays();updateExisting()}">❌</button>
+        </div>`).join('')}
+      <button onclick="draft['${dt}'].push({qty:0,supplier:'',location:'',price:0});drawDays()">➕</button>
+    </div>`;
+  }
+}
+
+function updateExisting(){
+  let out='';
+  Object.entries(draft).forEach(([d,l])=>{
+    l.forEach(r=>{
+      if(r.qty){
+        out+=`${d} → ${r.qty} ${
+          type==='Received'
+            ? '₹'+(r.price||0)+' ('+(r.supplier||'')+')'
+            : '('+(r.location||'')+')'
+        }<br>`;
+      }
+    });
+  });
+  existingBox.innerHTML=out||'No entries';
+}
+
+function savePanel(){
+  inventory[idx][type+'Log'][year]=draft;
+  saveInv();
+  panel.classList.remove('open');
+  render();
+}
+
+/* ================= SUPPLIER ================= */
+function renderSupplier(){
+  let rows='';
+  inventory.forEach(i=>{
+    Object.entries(i.ReceivedLog[year]||{}).forEach(([d,l])=>{
+      l.forEach(r=>{
+        if(r.supplier){
+          rows+=`
+          <tr>
+            <td class="touch" onclick="openSupplierPopup('${r.supplier}')">${r.supplier}</td>
+            <td>${d}</td>
+            <td>${i.Description}</td>
+            <td>${r.qty}</td>
+            <td>₹${r.price||0}</td>
+          </tr>`;
+        }
+      });
+    });
+  });
+  view.innerHTML=`
+  <table>
+    <tr><th>Supplier</th><th>Date</th><th>Item</th><th>Qty</th><th>Price</th></tr>
+    ${rows||'<tr><td colspan="5">No records</td></tr>'}
+  </table>`;
+}
+
+function openSupplierPopup(name){
+  popup.style.display='block';
+  popup.innerHTML=`
+    <h3>${name}</h3>
+    <input type="date" id="sd">
+    <div id="sb"></div>
+    <button onclick="popup.style.display='none'">Close</button>`;
+  sd.value=new Date().toISOString().slice(0,10);
+  renderSupplierDate(name,sd.value);
+  sd.onchange=()=>renderSupplierDate(name,sd.value);
+}
+
+function renderSupplierDate(name,date){
+  let rows='';
+  inventory.forEach(i=>{
+    (i.ReceivedLog[year]?.[date]||[]).forEach(r=>{
+      if(r.supplier===name){
+        rows+=`<tr><td>${i.Description}</td><td>${r.qty}</td><td>₹${r.price||0}</td></tr>`;
+      }
+    });
+  });
+  sb.innerHTML=rows
+    ? `<table><tr><th>Item</th><th>Qty</th><th>Price</th></tr>${rows}</table>`
+    : 'No records';
+}
+
+/* ================= SUPPLIER BASED RECEIPTS ================= */
+function renderSupplierReceipts(){
+  const map=new Map();
+  inventory.forEach(i=>{
+    Object.values(i.ReceivedLog[year]||{}).flat().forEach(r=>{
+      if(r.supplier) map.set(r.supplier.toLowerCase(),r.supplier);
+    });
+  });
+  view.innerHTML=`
+  <table><tr><th>Supplier</th></tr>
+    ${[...map.values()].map(s=>`
+      <tr><td class="touch" onclick="editSupplier('${s}')">${s}</td></tr>`).join('')}
+  </table>`;
+}
+
+function editSupplier(name){
+  popup.style.display='block';
+  popup.innerHTML=`
+    <h3>${name}</h3>
+    <input type="date" id="sd">
+    <div id="sb"></div>
+    <button onclick="popup.style.display='none'">Close</button>`;
+  sd.value=new Date().toISOString().slice(0,10);
+  drawSupplierEdit(name,sd.value);
+  sd.onchange=()=>drawSupplierEdit(name,sd.value);
+}
+
+function drawSupplierEdit(name,date){
+  let rows='';
+  inventory.forEach(i=>{
+    (i.ReceivedLog[year]?.[date]||[]).forEach((r,y)=>{
+      if(r.supplier===name){
+        rows+=`
+        <tr>
+          <td>${i.Description}</td>
+          <td>${r.qty}</td>
+          <td>₹${r.price||0}</td>
+          <td><button onclick="if(ask()){i.ReceivedLog[year][date].splice(${y},1);saveInv();drawSupplierEdit('${name}','${date}')}">❌</button></td>
+        </tr>`;
+      }
+    });
+  });
+
+  sb.innerHTML=`
+  <table>
+    <tr><th>Item</th><th>Qty</th><th>Price</th><th></th></tr>
+    ${rows||'<tr><td colspan="4">No entries</td></tr>'}
+    <tr>
+      <td><select id="si">${inventory.map((i,x)=>`<option value="${x}">${i.Description}</option>`).join('')}</select></td>
+      <td><input id="sq" type="number"></td>
+      <td><input id="sp" type="number"></td>
+      <td><button onclick="addSupplierRow('${name}','${date}')">➕</button></td>
+    </tr>
+  </table>`;
+}
+
+function addSupplierRow(name,date){
+  const i=+si.value,q=+sq.value,p=+sp.value||0;
+  if(!q) return;
+  inventory[i].ReceivedLog[year]??={};
+  inventory[i].ReceivedLog[year][date]??=[];
+  inventory[i].ReceivedLog[year][date].push({supplier:name,qty:q,price:p});
+  saveInv(); drawSupplierEdit(name,date);
+}
+
+/* ================= CONSUMER BASED ================= */
+function renderConsumerBased(){
+  const map=new Map();
+  inventory.forEach(i=>{
+    Object.values(i.ConsumedLog[year]||{}).flat().forEach(r=>{
+      if(r.location) map.set(r.location.toLowerCase(),r.location);
+    });
+  });
+  view.innerHTML=`
+  <table><tr><th>Location</th></tr>
+    ${[...map.values()].map(l=>`
+      <tr><td class="touch" onclick="editConsumer('${l}')">${l}</td></tr>`).join('')}
+  </table>`;
+}
+
+function editConsumer(loc){
+  popup.style.display='block';
+  popup.innerHTML=`
+    <h3>${loc}</h3>
+    <input type="date" id="cd">
+    <div id="cb"></div>
+    <button onclick="popup.style.display='none'">Close</button>`;
+  cd.value=new Date().toISOString().slice(0,10);
+  drawConsumerEdit(loc,cd.value);
+  cd.onchange=()=>drawConsumerEdit(loc,cd.value);
+}
+
+function drawConsumerEdit(loc,date){
+  let rows='';
+  inventory.forEach(i=>{
+    (i.ConsumedLog[year]?.[date]||[]).forEach((r,y)=>{
+      if(r.location===loc){
+        rows+=`
+        <tr>
+          <td>${i.Description}</td>
+          <td>${r.qty}</td>
+          <td><button onclick="if(ask()){i.ConsumedLog[year][date].splice(${y},1);saveInv();drawConsumerEdit('${loc}','${date}')}">❌</button></td>
+        </tr>`;
+      }
+    });
+  });
+  cb.innerHTML=`<table>
+    <tr><th>Item</th><th>Qty</th><th></th></tr>
+    ${rows||'<tr><td colspan="3">No entries</td></tr>'}
+  </table>`;
+}
+
+/* ================= BILL / PAYMENT ================= */
+function renderBills(){
+  view.innerHTML=`
+  <button onclick="bills.push({paid:'No'});saveBills();render()">➕ Add Bill</button>
+  <table>
+    <tr><th>#</th><th>Invoice</th><th>Date</th><th>Supplier</th><th>Cost</th><th>Paid</th><th></th></tr>
+    ${bills.map((b,i)=>`
+      <tr>
+        <td>${i+1}</td>
+        <td contenteditable onblur="bills[${i}].invoice=this.innerText;saveBills()">${b.invoice||''}</td>
+        <td><input type="date" value="${b.date||''}" onchange="bills[${i}].date=this.value;saveBills()"></td>
+        <td><input value="${b.supplier||''}" onchange="bills[${i}].supplier=this.value;saveBills()"></td>
+        <td><input type="number" value="${b.cost||0}" onchange="bills[${i}].cost=this.value;saveBills()"></td>
+        <td>
+          <select onchange="bills[${i}].paid=this.value;saveBills()">
+            <option ${b.paid==='No'?'selected':''}>No</option>
+            <option ${b.paid==='Yes'?'selected':''}>Yes</option>
+          </select>
+        </td>
+        <td><button onclick="if(ask()){bills.splice(${i},1);saveBills();render()}">❌</button></td>
+      </tr>`).join('')}
+  </table>`;
+}
+
+/* ================= RENDER ================= */
+function render(){
+  if(viewMode==='inventory') renderInventory();
+  else if(viewMode==='received') renderReceived();
+  else if(viewMode==='consumed') renderConsumed();
+  else if(viewMode==='supplier') renderSupplier();
+  else if(viewMode==='supplierReceipts') renderSupplierReceipts();
+  else if(viewMode==='consumerBased') renderConsumerBased();
+  else if(viewMode==='bill') renderBills();
+}
+render();
+</script>
+
+</body>
+</html>
